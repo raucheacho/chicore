@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package chidrop;
+
+option go_package = "github.com/raucheacho/chidrop/core/protos";
+option java_package = "com.raucheacho.chidrop.protos";
+option java_outer_classname = "MessagesProto";
+option swift_prefix = "ChiDrop";
+
+// AuthMessage is sent to authenticate with the signaling server
+message AuthMessage {
+  string token = 1;
+  string client_version = 2;
+}
+
+// JoinRoomMessage is sent to join a transfer room
+message JoinRoomMessage {
+  string room_code = 1;
+  string peer_id = 2;
+}
+
+// SDPMessage contains WebRTC Session Description Protocol data
+message SDPMessage {
+  string sdp = 1;
+  string type = 2; // "offer" or "answer"
+}
+
+// ICECandidateMessage contains WebRTC ICE candidate information
+message ICECandidateMessage {
+  string candidate = 1;
+  string sdp_mid = 2;
+  int32 sdp_m_line_index = 3;
+}
+
+// TransferInitMessage initiates a file transfer
+message TransferInitMessage {
+  string session_id = 1;
+  Manifest manifest = 2;
+  bytes sender_public_key = 3;
+}
+
+// TransferAcceptMessage accepts a file transfer
+message TransferAcceptMessage {
+  string session_id = 1;
+  bytes receiver_public_key = 2;
+}
+
+// TransferAbortMessage aborts a file transfer
+message TransferAbortMessage {
+  string session_id = 1;
+  string reason = 2;
+}
+
+// StatsMessage contains transfer statistics
+message StatsMessage {
+  string session_id = 1;
+  int64 bytes_transferred = 2;
+  int64 bytes_total = 3;
+  double speed = 4; // MB/s
+  int64 eta_seconds = 5;
+}
+
+// ChunkMessage contains an encrypted file chunk
+message ChunkMessage {
+  int32 index = 1;
+  bytes data = 2;
+}
+
+// ACKMessage acknowledges receipt of a chunk
+message ACKMessage {
+  int32 chunk_index = 1;
+}
+
+// RetryMessage requests retransmission of a chunk
+message RetryMessage {
+  int32 chunk_index = 1;
+}
+
+// Manifest contains file metadata and chunk hashes
+message Manifest {
+  string version = 1;
+  string file_name = 2;
+  int64 file_size = 3;
+  int32 chunk_size = 4;
+  int32 chunks_count = 5;
+  string file_hash = 6;
+  repeated string chunk_hashes = 7;
+}

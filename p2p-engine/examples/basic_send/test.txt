@@ -1,0 +1,685 @@
+# API Reference
+
+Complete API documentation for the ChiDrop P2P Engine Core.
+
+## Table of Contents
+
+- [Engine](#engine)
+- [Sessions](#sessions)
+- [Configuration](#configuration)
+- [Session State](#session-state)
+- [Transfer Statistics](#transfer-statistics)
+- [Errors](#errors)
+
+## Engine
+
+The `Engine` is the main entry point for the P2P engine.
+
+### NewEngine
+
+```go
+func NewEngine(cfg *config.Config) (*Engine, error)
+```
+
+Creates a new engine instance with the given configuration.
+
+**Parameters:**
+
+- `cfg`: Configuration object. If `nil`, uses `config.DefaultConfig()`
+
+**Returns:**
+
+- `*Engine`: Initialized engine instance
+- `error`: Error if configuration is invalid
+
+**Example:**
+
+```go
+cfg := config.DefaultConfig()
+cfg.JWTSecret = "your-secret-key"
+
+engine, err := p2p.NewEngine(cfg)
+if err != nil {
+    log.Fatal(err)
+}
+defer engine.Close()
+```
+
+### NewSendSession
+
+```go
+func (e *Engine) NewSendSession(
+    ctx context.Context,
+    filePath string,
+    recipient string,
+    plan session.PlanType,
+) (SendSession, error)
+```
+
+Creates a new send session for transferring a file.
+
+**Parameters:**
+
+- `ctx`: Context for cancellation
+- `filePath`: Path to the file to send
+- `recipient`: Recipient identifier (email or phone)
+- `plan`: Plan type (`session.PlanFree`, `session.PlanPremium`, or `session.PlanPro`)
+
+**Returns:**
+
+- `SendSession`: Send session interface
+- `error`: Error if file not found, file too large for plan, or initialization fails
+
+**Example:**
+
+```go
+sendSession, err := engine.NewSendSession(
+    context.Background(),
+    "/path/to/file.pdf",
+    "user@example.com",
+    session.PlanFree,
+)
+```
+
+### NewReceiveSession
+
+```go
+func (e *Engine) NewReceiveSession(
+    ctx context.Context,
+    transferToken string,
+    outputPath string,
+) (ReceiveSession, error)
+```
+
+Creates a new receive session from a transfer token.
+
+**Parameters:**
+
+- `ctx`: Context for cancellation
+- `transferToken`: JWT transfer token received from sender
+- `outputPath`: Directory or file path where the file will be saved
+
+**Returns:**
+
+- `ReceiveSession`: Receive session interface
+- `error`: Error if token is invalid, expired, or output path is not writable
+
+**Example:**
+
+```go
+receiveSession, err := engine.NewReceiveSession(
+    context.Background(),
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "./downloads",
+)
+```
+
+### ResumeSendSession
+
+```go
+func (e *Engine) ResumeSendSession(
+    ctx context.Context,
+    state *session.SessionState,
+) (SendSession, error)
+```
+
+Resumes a send session from previously saved state.
+
+**Parameters:**
+
+- `ctx`: Context for cancellation
+- `state`: Previously exported session state
+
+**Returns:**
+
+- `SendSession`: Resumed send session
+- `error`: Error if state is invalid, file not found, or file has changed
+
+**Example:**
+
+```go
+// Load state from storage
+stateJSON := loadFromDatabase()
+state, _ := session.SessionStateFromJSON(stateJSON)
+
+// Resume session
+sendSession, err := engine.ResumeSendSession(context.Background(), state)
+```
+
+### ResumeReceiveSession
+
+```go
+func (e *Engine) ResumeReceiveSession(
+    ctx context.Context,
+    state *session.SessionState,
+) (ReceiveSession, error)
+```
+
+Resumes a receive session from previously saved state.
+
+**Parameters:**
+
+- `ctx`: Context for cancellation
+- `state`: Previously exported session state
+
+**Returns:**
+
+- `ReceiveSession`: Resumed receive session
+- `error`: Error if state is invalid or output file not accessible
+
+**Example:**
+
+```go
+state, _ := session.SessionStateFromJSON(stateJSON)
+receiveSession, err := engine.ResumeReceiveSession(context.Background(), state)
+```
+
+### GenerateTokenMetadata
+
+```go
+func (e *Engine) GenerateTokenMetadata(
+    sendSession SendSession,
+) (*TransferTokenMetadata, error)
+```
+
+Generates metadata needed by the signaling server to create a transfer token.
+
+**Parameters:**
+
+- `sendSession`: Active send session
+
+**Returns:**
+
+- `*TransferTokenMetadata`: Metadata containing session ID, SDP, file hash, etc.
+- `error`: Error if metadata generation fails
+
+**Example:**
+
+```go
+metadata, err := engine.GenerateTokenMetadata(sendSession)
+if err != nil {
+    log.Fatal(err)
+}
+// Send metadata to signaling server
+```
+
+### GenerateTransferToken
+
+```go
+func (e *Engine) GenerateTransferToken(
+    metadata *TransferTokenMetadata,
+) (string, error)
+```
+
+Generates a JWT transfer token (for testing or standalone use). In production, the signaling server should generate tokens.
+
+**Parameters:**
+
+- `metadata`: Transfer token metadata
+
+**Returns:**
+
+- `string`: JWT transfer token
+- `error`: Error if token generation fails
+
+**Example:**
+
+```go
+token, err := engine.GenerateTransferToken(metadata)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println("Transfer token:", token)
+```
+
+### ValidateToken
+
+```go
+func (e *Engine) ValidateToken(token string) (*transfer.TransferTokenClaims, error)
+```
+
+Validates a transfer token and returns its claims.
+
+**Parameters:**
+
+- `token`: JWT transfer token
+
+**Returns:**
+
+- `*transfer.TransferTokenClaims`: Token claims if valid
+- `error`: Error if token is invalid or expired
+
+**Example:**
+
+```go
+claims, err := engine.ValidateToken(token)
+if err != nil {
+    log.Fatal("Invalid token:", err)
+}
+fmt.Printf("File: %s, Size: %d\n", claims.FileName, claims.FileSize)
+```
+
+### Close
+
+```go
+func (e *Engine) Close() error
+```
+
+Closes the engine and releases resources. Since the engine is stateless, this is a no-op but provided for consistency.
+
+**Returns:**
+
+- `error`: Always returns `nil`
+
+## Sessions
+
+### Session Interface
+
+Base interface for all session types.
+
+```go
+type Session interface {
+    ID() string
+    Start(ctx context.Context) error
+    Pause() error
+    Cancel() error
+    Stats() *transfer.TransferStats
+    ExportState() (*session.SessionState, error)
+    Wait() error
+
+    // Event handlers
+    SetOnProgress(handler func(stats *transfer.TransferStats))
+    SetOnError(handler func(err error))
+    SetOnCompleted(handler func())
+}
+```
+
+#### ID
+
+```go
+func ID() string
+```
+
+Returns the unique session ID.
+
+#### Start
+
+```go
+func Start(ctx context.Context) error
+```
+
+Starts the transfer. This is non-blocking and returns immediately.
+
+**Parameters:**
+
+- `ctx`: Context for cancellation
+
+**Returns:**
+
+- `error`: Error if transfer fails to start
+
+#### Pause
+
+```go
+func Pause() error
+```
+
+Pauses the transfer. Use `ExportState()` to save progress.
+
+**Returns:**
+
+- `error`: Error if pause fails
+
+#### Cancel
+
+```go
+func Cancel() error
+```
+
+Cancels the transfer and releases resources.
+
+**Returns:**
+
+- `error`: Error if cancellation fails
+
+#### Stats
+
+```go
+func Stats() *transfer.TransferStats
+```
+
+Returns current transfer statistics.
+
+**Returns:**
+
+- `*transfer.TransferStats`: Current statistics
+
+#### ExportState
+
+```go
+func ExportState() (*session.SessionState, error)
+```
+
+Exports the current session state for persistence.
+
+**Returns:**
+
+- `*session.SessionState`: Serializable session state
+- `error`: Error if export fails
+
+#### Wait
+
+```go
+func Wait() error
+```
+
+Blocks until the transfer completes or fails.
+
+**Returns:**
+
+- `error`: Error if transfer fails
+
+### SendSession Interface
+
+Interface for sending files. Extends `Session`.
+
+```go
+type SendSession interface {
+    Session
+    TransferToken() string
+    WaitingForReceiver() bool
+
+    // Additional event handlers
+    SetOnChunkSent(handler func(chunkIndex int))
+    SetOnChunkCompleted(handler func(chunkIndex int))
+}
+```
+
+#### TransferToken
+
+```go
+func TransferToken() string
+```
+
+Returns the transfer token for this session.
+
+#### WaitingForReceiver
+
+```go
+func WaitingForReceiver() bool
+```
+
+Returns `true` if waiting for receiver to connect.
+
+#### SetOnChunkSent
+
+```go
+func SetOnChunkSent(handler func(chunkIndex int))
+```
+
+Sets the event handler called when a chunk is sent.
+
+**Parameters:**
+
+- `handler`: Function called with chunk index
+
+#### SetOnChunkCompleted
+
+```go
+func SetOnChunkCompleted(handler func(chunkIndex int))
+```
+
+Sets the event handler called when a chunk is acknowledged by receiver.
+
+**Parameters:**
+
+- `handler`: Function called with chunk index
+
+### ReceiveSession Interface
+
+Interface for receiving files. Extends `Session`.
+
+```go
+type ReceiveSession interface {
+    Session
+    OutputPath() string
+
+    // Additional event handlers
+    SetOnChunkReceived(handler func(chunkIndex int))
+    SetOnChunkVerified(handler func(chunkIndex int, valid bool))
+}
+```
+
+#### OutputPath
+
+```go
+func OutputPath() string
+```
+
+Returns the output file path.
+
+#### SetOnChunkReceived
+
+```go
+func SetOnChunkReceived(handler func(chunkIndex int))
+```
+
+Sets the event handler called when a chunk is received.
+
+**Parameters:**
+
+- `handler`: Function called with chunk index
+
+#### SetOnChunkVerified
+
+```go
+func SetOnChunkVerified(handler func(chunkIndex int, valid bool))
+```
+
+Sets the event handler called when a chunk is verified.
+
+**Parameters:**
+
+- `handler`: Function called with chunk index and validation result
+
+## Configuration
+
+### Config
+
+```go
+type Config struct {
+    ChunkSize     int           // Default: 16 MB (16777216 bytes)
+    WindowSize    int           // Default: 10 chunks
+    MaxRetries    int           // Default: 3
+    RetryTimeout  time.Duration // Default: 5s
+    MaxRate       int64         // bytes per second, 0 = unlimited
+    STUNServers   []string
+    TURNServers   []TURNServer
+    ForceTURN     bool
+    SignalingURL  string
+    JWTSecret     string        // For token generation/validation
+    TokenValidity time.Duration // Default: 24h
+    MaxFileSize   int64         // Plan-based limit
+    MaxTransfers  int           // Plan-based limit
+}
+```
+
+### DefaultConfig
+
+```go
+func DefaultConfig() *Config
+```
+
+Returns the default configuration with sensible defaults.
+
+**Returns:**
+
+- `*Config`: Default configuration
+
+**Example:**
+
+```go
+cfg := config.DefaultConfig()
+cfg.JWTSecret = "your-secret-key"
+cfg.ChunkSize = 32 * 1024 * 1024 // 32 MB chunks
+```
+
+### Validate
+
+```go
+func (c *Config) Validate() error
+```
+
+Validates the configuration.
+
+**Returns:**
+
+- `error`: Error if configuration is invalid
+
+## Session State
+
+### SessionState
+
+```go
+type SessionState struct {
+    ID             string
+    TransferToken  string
+    Role           SessionRole  // "sender" or "receiver"
+    FilePath       string
+    Recipient      string
+    Manifest       *protos.Manifest
+    ReceivedChunks []int
+    State          State        // "initialized", "in_progress", "paused", "completed", "failed"
+    Speed          float64
+    CreatedAt      time.Time
+    UpdatedAt      time.Time
+    ExpiresAt      time.Time
+}
+```
+
+### ToJSON
+
+```go
+func (s *SessionState) ToJSON() ([]byte, error)
+```
+
+Serializes the session state to JSON.
+
+**Returns:**
+
+- `[]byte`: JSON-encoded state
+- `error`: Error if serialization fails
+
+### SessionStateFromJSON
+
+```go
+func SessionStateFromJSON(data []byte) (*SessionState, error)
+```
+
+Deserializes session state from JSON.
+
+**Parameters:**
+
+- `data`: JSON-encoded state
+
+**Returns:**
+
+- `*SessionState`: Deserialized state
+- `error`: Error if deserialization fails
+
+### Validate
+
+```go
+func (s *SessionState) Validate() error
+```
+
+Validates the session state.
+
+**Returns:**
+
+- `error`: Error if state is invalid
+
+## Transfer Statistics
+
+### TransferStats
+
+```go
+type TransferStats struct {
+    BytesSent      int64
+    BytesReceived  int64
+    BytesTotal     int64
+    ChunksSent     int
+    ChunksReceived int
+    ChunksTotal    int
+    ChunksDropped  int
+    Speed          float64       // MB/s
+    ETA            time.Duration
+    StartTime      time.Time
+}
+```
+
+### Percentage
+
+```go
+func (s *TransferStats) Percentage() float64
+```
+
+Returns the transfer progress as a percentage (0-100).
+
+**Returns:**
+
+- `float64`: Progress percentage
+
+## Errors
+
+### P2PError
+
+```go
+type P2PError struct {
+    Code    ErrorCode
+    Message string
+    Cause   error
+}
+```
+
+### Error Codes
+
+```go
+const (
+    ErrConnectionFailed ErrorCode = iota
+    ErrICETimeout
+    ErrChunkVerificationFailed
+    ErrEncryptionFailed
+    ErrDecryptionFailed
+    ErrFileNotFound
+    ErrInvalidManifest
+    ErrSessionNotFound
+    ErrDiskFull
+    ErrNetworkTimeout
+    ErrPeerDisconnected
+    ErrInvalidToken
+    ErrTokenExpired
+    ErrFileSizeExceeded
+)
+```
+
+### Error Handling Example
+
+```go
+if err != nil {
+    if p2pErr, ok := err.(*p2p.P2PError); ok {
+        switch p2pErr.Code {
+        case p2p.ErrConnectionFailed:
+            log.Println("Connection failed, check network")
+        case p2p.ErrFileSizeExceeded:
+            log.Println("File too large for plan")
+        case p2p.ErrTokenExpired:
+            log.Println("Transfer token expired")
+        default:
+            log.Printf("P2P error: %v\n", p2pErr)
+        }
+    } else {
+        log.Printf("Error: %v\n", err)
+    }
+}
+```
